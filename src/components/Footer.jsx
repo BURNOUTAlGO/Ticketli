@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { seedFirestore } from "../utils/seedFirestore";
 
 const useDarkMode = () => {
   const getIsDark = () =>
@@ -164,7 +165,12 @@ const Footer = () => {
               >
                 {link.label}
               </button>
+              
             ))}
+                  <button onClick={seedFirestore}>
+        Upload Fake Tickets
+      </button>
+
           </nav>
         </div>
 

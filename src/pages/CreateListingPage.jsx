@@ -1,3 +1,22 @@
+/**
+ * CreateListingPage Component
+ *
+ * This page manages the complete ticket listing workflow with a multi-step form:
+ * - Step 0: PNR Verification (auto-fill from IRCTC API)
+ * - Step 1: Journey Details (auto-filled, read-only)
+ * - Step 2: Ticket Details & Pricing (user-editable)
+ * - Step 3: Contact Information (user-editable)
+ * - Step 4: Review & Confirmation (read-only summary)
+ *
+ * Features:
+ * - Real-time form validation with error messages
+ * - Price constraint: cannot exceed (booking fare / seats + ₹250)
+ * - Duplicate PNR prevention (checked against Firebase)
+ * - Responsive design with mobile-first approach
+ * - Persistent live ticket preview (currently disabled)
+ * - Auth0 integration for user email auto-fill
+ */
+
 import { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
@@ -28,7 +47,17 @@ import {
 } from "lucide-react";
 import { KineticText } from "@/components/ui/kinetic-text";
 
-// ── Reusable components ────────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+// SECTION 1: REUSABLE UI COMPONENTS
+// ════════════════════════════════════════════════════════════════════════════
+// These primitive components are used throughout the form for consistency.
+// They handle styling, validation states, and accessibility.
+
+/**
+ * Label Component - Reusable form label with required indicator
+ * @param {React.ReactNode} children - Label text
+ * @param {boolean} required - Shows red asterisk if true
+ */
 const Label = ({ children, required }) => (
   <label className="block text-sm font-semibold text-[var(--color-text)] mb-1.5">
     {children}
@@ -40,6 +69,14 @@ const Label = ({ children, required }) => (
   </label>
 );
 
+/**
+ * Input Component - Reusable text/number/email/date input wrapper
+ * Displays validation errors and helpful hints below the input
+ * Handles readonly/disabled states with visual feedback
+ * @param {string} error - Error message to display (red text)
+ * @param {string} hint - Helper text to display below input
+ * @param {object} props - Standard HTML input props
+ */
 const Input = ({ error, hint, ...props }) => (
   <div>
     <input
@@ -63,7 +100,22 @@ const Input = ({ error, hint, ...props }) => (
   </div>
 );
 
-// ── Shared styles (theme tokens) ───────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+// SECTION 2: THEME & STYLING SYSTEM
+// ════════════════════════════════════════════════════════════════════════════
+// Global CSS variables and utility classes for consistent theming.
+// Defines the railway ticket design language (orange accent, dashed borders, etc.)
+
+/**
+ * ThemeStyles Component - Injected CSS for rail ticket design system
+ * Defines:
+ * - Color tokens (--rail-orange, navbar height)
+ * - Button classes (.rail-btn-primary)
+ * - Focus states (.rail-focus)
+ * - Ticket card styling (.rail-ticket-card)
+ * - Perforation effect (.rail-perforation) - mimics ticket tear line
+ * - Progress bar styling (.rail-progress-track, .rail-progress-fill)
+ */
 const ThemeStyles = () => (
   <style>{`
     :root {
@@ -119,7 +171,25 @@ const ThemeStyles = () => (
   `}</style>
 );
 
-// ── Portal-based custom dropdown ───────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+// SECTION 3: CUSTOM DROPDOWN COMPONENT
+// ════════════════════════════════════════════════════════════════════════════
+// Advanced dropdown that positions menu dynamically to avoid viewport overflow.
+// Uses React Portal to render menu outside component tree for proper z-indexing.
+
+/**
+ * CustomSelect Component - Smart dropdown with portal rendering
+ * Features:
+ * - Portal-based menu rendering (avoids CSS overflow issues)
+ * - Dynamic positioning (opens up/down based on viewport space)
+ * - Responsive to scroll and resize events
+ * - Click-outside detection to close menu
+ * - Support for disabled state
+ * @param {string} value - Currently selected option
+ * @param {function} onChange - Callback when option selected
+ * @param {array} options - Available options to display
+ * @param {boolean} disabled - Disables dropdown if true
+ */
 const CustomSelect = ({ value, onChange, options, disabled }) => {
   const [open, setOpen] = useState(false);
   const [menuStyle, setMenuStyle] = useState({});
@@ -249,10 +319,27 @@ const CustomSelect = ({ value, onChange, options, disabled }) => {
   );
 };
 
+// ════════════════════════════════════════════════════════════════════════════
+// SECTION 4: CONSTANTS & HELPER FUNCTIONS
+// ════════════════════════════════════════════════════════════════════════════
+// Predefined options for dropdowns and utility functions for data transformation.
+
+/** Available train class options for dropdown */
 const classOptions = ["3E", "Sleeper", "AC 3-Tier", "AC 2-Tier", "First AC"];
+
+/** Available seat quantity options for dropdown */
 const seatOptions = ["1 seat", "2 seats", "3 seats", "4 seats"];
+
+/** Available gender options for dropdown */
 const genderOptions = ["Male", "Female", "Other"];
 
+/**
+ * mapClass - Converts railway class codes to user-friendly names
+ * Maps IRCTC API class codes (SL, 3A, 2A, 1A, etc.) to display labels
+ * Used to normalize ticket class data from PNR verification
+ * @param {string} code - Railway class code (e.g., "SL", "3A")
+ * @returns {string} User-friendly class name (e.g., "Sleeper", "AC 3-Tier")
+ */
 const mapClass = (code) => {
   const map = {
     SL: "Sleeper",
@@ -267,7 +354,21 @@ const mapClass = (code) => {
   return map[code] || "3E";
 };
 
-// ── Ticket Stub: persistent live preview ───────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+// SECTION 5: TICKET PREVIEW COMPONENTS
+// ════════════════════════════════════════════════════════════════════════════
+// Live ticket preview showing real-time form data as an e-ticket stub.
+// These components display data in a ticket-like format for visual feedback.
+
+/**
+ * StubField Component - Single field in ticket stub
+ * Displays label (uppercase, small) and value (larger, bold)
+ * Used to build the ticket preview layout
+ * @param {string} label - Field label (e.g., "PNR Number")
+ * @param {string} value - Field value to display
+ * @param {boolean} mono - Use monospace font if true (default: true)
+ * @param {string} className - Additional CSS classes
+ */
 const StubField = ({ label, value, mono = true, className = "" }) => (
   <div className={className}>
     <p className="text-[9px] uppercase tracking-wider text-[var(--color-text-subtle)] mb-0.5">
@@ -281,6 +382,21 @@ const StubField = ({ label, value, mono = true, className = "" }) => (
   </div>
 );
 
+/**
+ * TicketStub Component - E-ticket preview card
+ * Displays ticket details in railway ticket format:
+ * - Header with e-ticket label and verification badge
+ * - PNR number with verification checkmark
+ * - Train info (name, number)
+ * - Route visualization with arrow SVG
+ * - Date and time details
+ * - Perforated divider (mimics real ticket tear line)
+ * - Class, seats, price
+ * - Passenger info (shown on step 3+)
+ * Updates in real-time as user fills form
+ * @param {object} formData - Complete form state
+ * @param {number} step - Current step (determines what to show)
+ */
 const TicketStub = ({ formData, step }) => {
   const hasRoute = formData.from && formData.to;
   const verified = !!formData.pnrNumber;
@@ -428,7 +544,29 @@ const TicketStub = ({ formData, step }) => {
   );
 };
 
-// ── PNR Verification Step ──────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+// SECTION 6: PNR VERIFICATION (STEP 0)
+// ════════════════════════════════════════════════════════════════════════════
+// First step where user enters PNR and auto-fills journey details from IRCTC API.
+// Validates PNR format (10 digits), checks for duplicates, and fetches real ticket data.
+
+/**
+ * PNRStep Component - PNR verification and auto-fill step
+ * Workflow:
+ * 1. User enters 10-digit PNR number
+ * 2. Validate format and check if already sold/listed
+ * 3. Call IRCTC API to fetch ticket details
+ * 4. Display verification results with parsed data
+ * 5. Pass verified data to parent via onVerified callback
+ *
+ * API Checks:
+ * - soldPnrs collection: prevents re-listing of sold tickets
+ * - tickets collection: prevents duplicate PNR listings
+ * - IRCTC RapidAPI: fetches live ticket data and validates PNR
+ *
+ * @param {function} onVerified - Callback with verified PNR data object:
+ *   { pnrNumber, trainName, trainNumber, from, to, journeyDate, etc. }
+ */
 const PNRStep = ({ onVerified }) => {
   const [pnr, setPnr] = useState("");
   const [loading, setLoading] = useState(false);
@@ -698,7 +836,38 @@ const PNRStep = ({ onVerified }) => {
   );
 };
 
-// ── validateStep ───────────────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+// SECTION 7: FORM VALIDATION LOGIC
+// ════════════════════════════════════════════════════════════════════════════
+// Centralized validation for each step, returns error object keyed by field name.
+// Called before advancing steps and before final publishing.
+
+/**
+ * validateStep - Validates form fields for a specific step
+ * Returns error object with field names as keys and error messages as values.
+ * Empty object = no errors, form is valid.
+ *
+ * Step 1 (Journey Details) Validations:
+ * - From/to cities required and must be different
+ * - Train name and number required
+ * - Journey date: not in past, minimum 2 days from today
+ * - Departure/arrival times required
+ *
+ * Step 2 (Pricing) Validations:
+ * - Price required, must be whole number > 0
+ * - Price cap: (booking fare / seats) + ₹250 (anti-scalping measure)
+ *
+ * Step 3 (Contact Info) Validations:
+ * - Full name: letters only, min 3 chars
+ * - Age: 1-120, whole number
+ * - Gender: required
+ * - Email: valid format (readonly)
+ * - Phone: exactly 10 digits
+ *
+ * @param {number} step - Which step to validate (1, 2, or 3)
+ * @param {object} formData - Form state to validate
+ * @returns {object} Error object: { fieldName: \"error message\", ... }
+ */
 const validateStep = (step, formData) => {
   const errors = {};
 
@@ -780,7 +949,19 @@ const validateStep = (step, formData) => {
   return errors;
 };
 
-// ── Step 1 ─────────────────────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+// SECTION 8: FORM STEPS (UI COMPONENTS)
+// ════════════════════════════════════════════════════════════════════════════
+// Individual step components displayed based on current step number.
+// Each step is a separate form section with its own fields and validation.
+
+/**
+ * Step 1 Component - Journey Details (Read-Only)
+ * Displays journey info auto-filled from PNR verification.
+ * All fields are locked/readonly because they come from verified PNR data.
+ * Shows a banner explaining fields cannot be edited.
+ * Fields: From, To, Train Name, Train Number, Journey Date, Times
+ */
 const Step1 = ({ formData, handleChange, errors }) => (
   <div className="rail-ticket-card font-mono p-4 sm:p-6">
     <h2 className="text-base sm:text-lg font-bold text-[var(--color-text)]">
@@ -868,7 +1049,13 @@ const Step1 = ({ formData, handleChange, errors }) => (
   </div>
 );
 
-// ── Step 2 ─────────────────────────────────────────────────────────────────
+/**
+ * Step 2 Component - Ticket Details & Pricing
+ * User-editable fields for ticket specifics and pricing strategy.
+ * Train class and seats are locked (from PNR), but price is editable.
+ * Shows price constraints based on booking fare and seat count.
+ * Fields: Train Class (locked), Seats (locked), Price (editable), Description (optional)
+ */
 const Step2 = ({ formData, handleChange, errors }) => {
   const perSeat = Math.round(
     (Number(formData.bookingFare) || 0) /
@@ -946,7 +1133,13 @@ const Step2 = ({ formData, handleChange, errors }) => {
   );
 };
 
-// ── Step 3 ─────────────────────────────────────────────────────────────────
+/**
+ * Step 3 Component - Contact Information
+ * User details for buyer communication.
+ * Email is readonly (from Auth0 login) and cannot be changed.
+ * Fields: Full Name (editable), Age (editable), Gender (editable),
+ *         Email (readonly), Phone (editable)
+ */
 const Step3 = ({ formData, handleChange, errors }) => (
   <div className="rail-ticket-card font-mono p-4 sm:p-6">
     <h2 className="text-base sm:text-lg font-bold text-[var(--color-text)]">
@@ -1019,7 +1212,20 @@ const Step3 = ({ formData, handleChange, errors }) => (
   </div>
 );
 
-// ── Step 4: Review ─────────────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+// SECTION 9: REVIEW & CONFIRMATION (STEP 4)
+// ════════════════════════════════════════════════════════════════════════════
+// Final review page showing all collected data before publishing to marketplace.
+// All fields are readonly - user cannot edit from this screen.
+
+/**
+ * ReviewRow Component - Single row in review section
+ * Displays label-value pairs with proper styling.
+ * Used to build review summary layout.
+ * @param {string} label - Field label
+ * @param {string} value - Value to display
+ * @param {boolean} muted - Lighter color for secondary info
+ */
 const ReviewRow = ({ label, value, muted = false }) => (
   <div
     className="flex items-start justify-between gap-3 py-2.5
@@ -1037,6 +1243,15 @@ const ReviewRow = ({ label, value, muted = false }) => (
   </div>
 );
 
+/**
+ * Step 4 Component - Review & Confirm
+ * Final summary page showing all ticket and contact information.
+ * Organized into 3 sections:
+ * 1. Journey Details - Train, Route, Date, Timing
+ * 2. Ticket Details - Class, Seats, Price, Description
+ * 3. Contact Info - Name, Age, Gender, Phone
+ * User reviews and then clicks "Publish Listing" to save to database.
+ */
 const Step4 = ({ formData }) => (
   <div className="rail-ticket-card font-mono p-4 sm:p-6">
     <h2 className="text-base  sm:text-lg font-bold text-[var(--color-text)]">
@@ -1151,19 +1366,58 @@ const Step4 = ({ formData }) => (
   </div>
 );
 
-// ── Page ───────────────────────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════
+// SECTION 10: MAIN PAGE COMPONENT & STATE MANAGEMENT
+// ════════════════════════════════════════════════════════════════════════════
+// CreateListingPage orchestrates the multi-step form workflow with state management.
+// Handles step navigation, validation, error tracking, and database publishing.
+
+/** Step labels for progress bar display */
 const STEP_LABELS = ["Verify", "Journey", "Pricing", "Contact", "Review"];
 
+/**
+ * CreateListingPage - Main component for ticket listing creation
+ * Multi-step form workflow with 5 steps:
+ * 0. PNR Verification -> 1. Journey Details -> 2. Pricing -> 3. Contact Info -> 4. Review
+ *
+ * State Variables:
+ * - step: Current form step (0-4)
+ * - direction: Navigation direction ("fwd"/"back") for animations
+ * - publishing: Loading state during database save
+ * - errors: Form validation errors object
+ * - formData: Complete form state with all user inputs
+ *
+ * Key Features:
+ * - Real-time validation with error display
+ * - Progress bar (shown after step 0)
+ * - Responsive layout (mobile-first design)
+ * - Auth0 integration for email auto-fill
+ * - Firebase Firestore persistence
+ * - Duplicate PNR prevention
+ */
 const CreateListingPage = () => {
   const { user } = useAuth0();
+  
+  // ── Step Navigation State ──
   const [step, setStep] = useState(0);
   const [direction, setDirection] = useState("fwd");
+  
+  // ── Publishing State ──
   const [publishing, setPublishing] = useState(false);
+  
+  // ── Validation State ──
   const [errors, setErrors] = useState({});
+  
+  // ── Router Navigation ──
   const navigate = useNavigate();
 
+  // ── Form Data State ──
+  // Initialized with defaults and gradually filled as user progresses
   const [formData, setFormData] = useState({
+    // PNR Verification (Step 0)
     pnrNumber: "",
+    
+    // Journey Details (Step 1 - auto-filled from PNR, readonly)
     from: "",
     to: "",
     trainName: "",
@@ -1171,12 +1425,16 @@ const CreateListingPage = () => {
     journeyDate: "",
     departureTime: "",
     arrivalTime: "",
+    
+    // Ticket Details (Step 2 - partially editable)
     trainClass: "3E",
     seats: "1 seat",
     price: "",
     description: "",
-    bookingFare: 0,
-    numberOfPassengers: 1,
+    bookingFare: 0,           // From PNR for price validation
+    numberOfPassengers: 1,    // From PNR for price calculation
+    
+    // Contact Info (Step 3 - user editable)
     fullName: "",
     age: "",
     gender: "",
@@ -1184,6 +1442,9 @@ const CreateListingPage = () => {
     phone: "",
   });
 
+  // ── Effect: Auto-fill email from Auth0 user ──
+  // Runs when user auth state changes
+  // Email is readonly and cannot be changed by user
   useEffect(() => {
     if (user) {
       setFormData((prev) => ({
@@ -1194,12 +1455,18 @@ const CreateListingPage = () => {
     }
   }, [user]);
 
+  // ── Handler: PNR Verification Callback ──
+  // Called from PNRStep when user verifies a valid PNR
+  // Merges verified PNR data into form and advances to Step 1
   const handlePNRVerified = useCallback((pnrFields) => {
     setFormData((prev) => ({ ...prev, ...pnrFields }));
     setDirection("fwd");
     setStep(1);
   }, []);
 
+  // ── Handler: Input Change ──
+  // Curried function that updates field value and clears its error
+  // Usage: onChange={handleChange("price")}
   const handleChange = useCallback(
     (field) => (e) => {
       const value = e.target.value;
@@ -1209,11 +1476,15 @@ const CreateListingPage = () => {
     [],
   );
 
+  // ── Handler: Go Back Button ──
+  // Moves to previous step (disabled on Step 1)
   const goBack = () => {
     setDirection("back");
     setStep((s) => s - 1);
   };
 
+  // ── Handler: Next Button ──
+  // Validates current step, shows errors if any, or advances to next step
   const handleNext = () => {
     const stepErrors = validateStep(step, formData);
     if (Object.keys(stepErrors).length > 0) {
@@ -1225,13 +1496,20 @@ const CreateListingPage = () => {
     setStep((s) => s + 1);
   };
 
+  // ── Handler: Publish Listing ──
+  // Final validation of all steps before saving to database
+  // Steps through to show first error if validation fails
+  // Prevents duplicate PNR listings
+  // Creates Firestore document with all ticket and user info
   const handlePublish = async () => {
+    // Validate all steps (1, 2, 3) combined
     const allErrors = {
       ...validateStep(1, formData),
       ...validateStep(2, formData),
       ...validateStep(3, formData),
     };
 
+    // Show errors and navigate to first failing step
     if (Object.keys(allErrors).length > 0) {
       setErrors(allErrors);
       if (Object.keys(validateStep(1, formData)).length > 0) setStep(1);
@@ -1242,7 +1520,10 @@ const CreateListingPage = () => {
 
     setPublishing(true);
     try {
+      // ── Final Duplicate Check ──
+      // Before saving, verify PNR hasn't been sold or listed by another user
       if (formData.pnrNumber) {
+        // Check soldPnrs collection (tickets marked as sold)
         const soldSnap = await getDoc(doc(db, "soldPnrs", formData.pnrNumber));
         if (soldSnap.exists()) {
           alert("This ticket has already been sold. Please start over.");
@@ -1250,6 +1531,8 @@ const CreateListingPage = () => {
           navigate("/create-listing");
           return;
         }
+        
+        // Check tickets collection (already listed, not sold yet)
         const dupSnap = await getDocs(
           query(
             collection(db, "tickets"),
@@ -1264,14 +1547,19 @@ const CreateListingPage = () => {
         }
       }
 
+      // ── Save to Database ──
+      // Create new ticket document in Firestore with all collected data
       await addDoc(collection(db, "tickets"), {
-        ...formData,
-        uid: user?.sub || null,
-        listerPhoto: user?.picture || null,
-        createdAt: serverTimestamp(),
-        status: "active",
-        sold: false,
+        ...formData,                      // All user input fields
+        uid: user?.sub || null,           // Auth0 unique user ID
+        listerPhoto: user?.picture || null, // User avatar from Auth0
+        createdAt: serverTimestamp(),     // Auto-set by Firebase
+        status: "active",                 // Ticket is active/available
+        sold: false,                      // Not yet purchased
       });
+      
+      // ── Redirect to Browse ──
+      // Show success by navigating to listings page
       navigate("/browse");
     } catch (err) {
       console.error("Publish failed:", err);
@@ -1281,6 +1569,8 @@ const CreateListingPage = () => {
     }
   };
 
+  // ── Progress Calculation ──
+  // Converts step number (0-4) to percentage for progress bar width
   const progressPct = step === 0 ? 0 : (step / 4) * 100;
 
   return (
@@ -1292,7 +1582,7 @@ const CreateListingPage = () => {
         style={{ paddingTop: "calc(var(--navbar-height, 64px) + 1.25rem)" }}
       >
         <div className="w-full max-w-5xl">
-          {/* Heading */}
+          {/* ── Page Title ── */}
           <KineticText
             text="List Your Ticket"
             className="text-[2.41rem]  sm:text-[3.75rem] md:text-[4.5rem] lg:text-[4.25rem]
@@ -1301,7 +1591,8 @@ const CreateListingPage = () => {
                        mt-5 sm:mt-4 mb-5 sm:mb-8 md:mb-9 font-sans "
           />
 
-          {/* Custom orange progress bar */}
+          {/* ── Progress Bar (shown after PNR step) ── */}
+          {/* Shows step labels and filled progress indicator */}
           {step > 0 && (
             <div className="max-w-2xl mx-auto mb-6 sm:mb-9 px-1 sm:px-0">
               <div className="flex items-center justify-between mb-2">
@@ -1332,10 +1623,13 @@ const CreateListingPage = () => {
             </div>
           )}
 
-          {/* Two-column layout: form + persistent ticket stub */}
+          {/* ── Two-Column Layout: Form + Ticket Stub ── */}
+          {/* Form on left, persistent ticket preview on right (currently disabled) */}
           <div className="flex flex-col lg:flex-row gap-5 sm:gap-8 max-w-5xl mx-auto items-center justify-center">
-            {/* Form column */}
+            {/* ── Form Column (main content) ── */}
             <div className="w-full lg:flex-1 lg:max-w-2xl min-w-0">
+              {/* ── Step Renderer ── */}
+              {/* Conditionally renders the appropriate step component */}
               <div key={step}>
                 {step === 0 && <PNRStep onVerified={handlePNRVerified} />}
                 {step === 1 && (
@@ -1362,9 +1656,10 @@ const CreateListingPage = () => {
                 {step === 4 && <Step4 formData={formData} />}
               </div>
 
+              {/* ── Navigation Buttons (shown after Step 0) ── */}
               {step > 0 && (
                 <div className="flex flex-col xs:flex-row items-stretch xs:items-center justify-between gap-3 mt-6 sm:mt-9">
-                  {/* Back */}
+                  {/* Back Button */}
                   <button
                     onClick={goBack}
                     disabled={step === 1}
@@ -1377,7 +1672,7 @@ const CreateListingPage = () => {
                     Back
                   </button>
 
-                  {/* Right side */}
+                  {/* Right Side: Next or Publish Button */}
                   <div className="order-1 xs:order-2 flex items-center gap-2 sm:gap-3">
                     {step < 4 ? (
                       <button
@@ -1429,8 +1724,11 @@ const CreateListingPage = () => {
               )}
             </div>
 
-            {/* Ticket stub column — persistent live preview
-            <div className="w-full lg:w-[340px] lg:flex-shrink-0 lg:sticky lg:top-6">
+            {/* ── Ticket Stub Column (Currently Disabled) ── */}
+            {/* Persistent live ticket preview on right side */}
+            {/* Would show real-time ticket as user fills form */}
+            {/* Currently hidden via CSS comment, can be re-enabled */}
+            {/* <div className="w-full lg:w-[340px] lg:flex-shrink-0 lg:sticky lg:top-6">
               <TicketStub formData={formData} step={step} />
             </div> */}
           </div>
